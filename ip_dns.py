@@ -219,7 +219,7 @@ def cloudflare_api(token,path,method='GET',payload=None):
     body=None
     if payload is not None:
         headers['Content-Type']='application/json'
-        body=json.dumps(payload,ensure_ascii=False,separators=(',',':'))
+        body=json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode('utf-8')
     data=request_json('https://api.cloudflare.com/client/v4'+path,headers,body,method=method)
     if not isinstance(data,dict) or data.get('success') is not True:
         errors=data.get('errors',[]) if isinstance(data,dict) else []

@@ -1,4 +1,5 @@
 import json
+import io
 import sqlite3
 import tempfile
 import time
@@ -10,6 +11,32 @@ from flask import Flask, request
 import ip_dns
 
 class IPDNSTest(unittest.TestCase):
+    def test_cloudflare_unicode_metadata_uses_utf8_http_body(self):
+        connection={'secret':'test-token','config':{'zone_id':'a'*32}}
+        for comment in ('origin', '香港备用机：自动解析 🚀'):
+            with self.subTest(comment=comment):
+                record={'id':'b'*32,'name':'edge.example.com','type':'A','content':'8.8.8.8',
+                        'ttl':120,'proxied':True,'comment':comment,'tags':['managed'],
+                        'settings':{'ipv4_only':True}}
+                expected=dict(record,content='9.9.9.9')
+                response=json.dumps({'success':True,'result':expected}).encode('utf-8')
+                wire=b'HTTP/1.1 200 OK\r\nContent-Length: '+str(len(response)).encode()+b'\r\n\r\n'+response
+                tls=MagicMock()
+                tls.makefile.return_value=io.BytesIO(wire)
+                address=[(ip_dns.socket.AF_INET,ip_dns.socket.SOCK_STREAM,6,'',('8.8.8.8',443))]
+                with patch('ip_dns.socket.getaddrinfo',return_value=address), \
+                     patch('ip_dns.socket.create_connection'), \
+                     patch('ip_dns.ssl.create_default_context') as context:
+                    context.return_value.wrap_socket.return_value=tls
+                    result=ip_dns.update_cloudflare_record(connection,record,'9.9.9.9')
+                self.assertEqual(result,expected)
+                sent=b''.join(call.args[0] for call in tls.sendall.call_args_list)
+                headers,body=sent.split(b'\r\n\r\n',1)
+                self.assertIn(b'PUT /client/v4/zones/',headers)
+                self.assertIn(b'Content-Length: '+str(len(body)).encode(),headers)
+                payload=json.loads(body.decode('utf-8'))
+                self.assertEqual(payload,{key:value for key,value in expected.items() if key!='id'})
+
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.path=self.temp.name+'/panel.db';self.cipher=Fernet(Fernet.generate_key())
         @contextmanager
