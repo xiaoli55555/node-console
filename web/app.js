@@ -86,10 +86,18 @@ const deletingServers=new Set();
 async function deleteServer(id,button,fromDetail=false){
  const server=servers.find(s=>s.id===id);
  if(me.role!=='admin'||!server||deletingServers.has(id))return;
- if(!confirm(`确认删除 VPS“${server.name}”？将删除该 VPS 的面板记录及相关监控历史，无法撤销。不会卸载 VPS 上的 Agent，也不会删除云端 DNS 记录。`))return;
  deletingServers.add(id);if(button)button.disabled=true;
  try{
-  await api('servers/'+id,'DELETE');
+  const impact=await api('servers/'+id+'/deletion');
+  if(impact.blockers.length){
+   modal(`<h2>暂时无法删除 ${esc(impact.server.name)}</h2><p>以下配置仍在使用这台设备，请先处理：</p><ul>${impact.blockers.map(message=>`<li>${esc(message)}</li>`).join('')}</ul><p>设备和关联配置均未删除。</p>`);
+   return;
+  }
+  const resources=[...impact.connections,...impact.sources];
+  const removed=resources.filter(x=>!x.preserve).map(x=>x.name).join('、')||'无';
+  const kept=resources.filter(x=>x.preserve).map(x=>`${x.name}（${x.used_by.map(s=>s.name+' #'+s.id).join('、')}仍在使用）`).join('、')||'无';
+  if(!confirm(`确认删除 VPS“${impact.server.name}”？\n将清理此设备的检测计划、${impact.bindings.length} 条面板 DNS 绑定和相关监控历史，无法撤销。\n同时清理专属配置：${removed}。\n保留其他设备仍使用的配置：${kept}。\n不会卸载 VPS 上的 Agent，也不会删除云端 DNS 记录。`))return;
+  await api('servers/'+id,'DELETE',{confirmation:impact.confirmation});
   if(fromDetail)$('modal').close();
   await loadServers();notice('VPS 已从面板删除');
  }catch(e){notice(e.message);}

@@ -563,13 +563,33 @@ def create_install_ticket(sid):
         ticket=issue_install_ticket(db,sid);audit(db,f'生成服务器 #{sid} 一次性接入命令')
     return jsonify(ticket=ticket)
 
+@app.get('/api/servers/<int:sid>/deletion')
+@auth(True)
+def server_deletion_preview(sid):
+    import server_removal
+    with connect() as db:impact=server_removal.preview(db,sid)
+    return jsonify(impact) if impact else error('服务器不存在',404)
+
 @app.delete('/api/servers/<int:sid>')
 @auth(True)
 def delete(sid):
-    with connect() as db:
-        if db.execute('SELECT 1 FROM server_failovers WHERE server_id=? OR backup_id=?',(sid,sid)).fetchone():return error('请先安全切回解析并移除该服务器的故障转移配置',409)
-        if db.execute('SELECT 1 FROM vps_rotations r WHERE r.failover_server_id IS NOT NULL AND (r.failover_server_id=? OR r.primary_server_id=? OR r.other_server_id=?)',(sid,sid,sid)).fetchone():return error('该服务器参与 A 故障转移，请先安全切回解析并移除故障转移配置',409)
-        db.execute('DELETE FROM servers WHERE id=?',(sid,));audit(db,f'移除服务器 #{sid}')
+    import server_removal,fcntl
+    with open(str(DB.with_suffix('.rotation.lock')),'a') as lock:
+        try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:return error('轮换动作正在提交，请稍后重试删除',409)
+        try:
+            with connect() as db:
+                db.execute('BEGIN IMMEDIATE')
+                impact=server_removal.preview(db,sid)
+                if not impact:return error('服务器不存在',404)
+                if impact['blockers']:return error('；'.join(impact['blockers']),409)
+                confirmation=body().get('confirmation')
+                if confirmation is not None and confirmation!=impact['confirmation']:
+                    return error('关联配置已变化，请重新点击删除并核对清理范围',409)
+                server_removal.remove(db,sid,impact)
+                kept=[x['id'] for key in ('connections','sources') for x in impact[key] if x['preserve']]
+                audit(db,f'移除服务器 #{sid}；保留其他设备仍引用的连接/探测来源：{kept}')
+        except sqlite3.IntegrityError:return error('仍有配置引用此设备，删除已回滚；请检查轮换、故障转移及探测来源关联',409)
     return jsonify(ok=True)
 
 @app.get('/api/audit')
