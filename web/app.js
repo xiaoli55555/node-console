@@ -316,7 +316,7 @@ async function openTCPHistory(id){
    if(before)params.set('before_id',String(before));
    const d=await api('admin/servers/'+id+'/tcp-history?'+params);
    if(view!==ipHistoryView||!$('modal').open)return;
-   $('tcpHistoryStatus').textContent=`本页 ${d.points.length} 条；最早保留记录：${stamp(d.recording_started_at)}。采样超过 45 秒或缺失时标为无效，未取得的历史不会补写。`;
+   $('tcpHistoryStatus').textContent=d.fault_only?'已启用故障快照模式：不再连续保存 TCP 历史，请到故障记录查看不通时的 TCP。':`本页 ${d.points.length} 条；最早保留记录：${stamp(d.recording_started_at)}。采样超过 45 秒或缺失时标为无效，未取得的历史不会补写。`;
    $('tcpHistoryRows').innerHTML='<div style="overflow:auto"><table><thead><tr><th>上报时间</th><th>TCP 采样时间</th><th>当时 IP</th><th>TCP 总数</th><th>采样状态</th><th>计划／角色／状态／阈值</th><th>业务端口 TCP</th></tr></thead><tbody>'+d.points.map(p=>`<tr><td>${esc(stamp(p.received_at))}</td><td>${esc(stamp(p.sampled_at))}</td><td>${esc(p.addresses.join(' · ')||'IP 未知')}<br>${esc(p.address_source)}</td><td>${p.tcp==null?'未知':esc(p.tcp)}</td><td>${esc(p.valid?'有效':p.reason)}</td><td>${esc(p.context.map(c=>'#'+c.plan_id+' '+(c.role==='carrier'?'承载':'备用')+' '+c.phase+' TCP < '+c.threshold+' '+(c.below_threshold?'达标':'未达标')).join('；')||'未关联轮换阈值')}</td><td>${esc(Object.entries(p.ports).map(([port,count])=>port+': '+count).join('；')||'未采集')}</td></tr>`).join('')+'</tbody></table></div>';
    before=d.next_before_id;$('tcpHistoryOlder').hidden=!d.has_more;
   }catch(e){if(view===ipHistoryView){$('tcpHistoryStatus').textContent='读取失败：'+e.message;$('tcpHistoryRows').textContent='';$('tcpHistoryOlder').hidden=true;}}

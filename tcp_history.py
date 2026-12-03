@@ -4,6 +4,11 @@ import json
 
 RETENTION_S=7*86400
 
+def fault_only(db):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings'").fetchone():return False
+    row=db.execute("SELECT value FROM settings WHERE key='history_fault_only'").fetchone()
+    return bool(row and row[0]=='1')
+
 def initialize(db):
     db.executescript('''CREATE TABLE IF NOT EXISTS tcp_samples(
       id INTEGER PRIMARY KEY AUTOINCREMENT,server_id INTEGER NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
@@ -34,6 +39,7 @@ def gate(db,sid,metrics,now,seen=None):
                 plans=plans,passes_tcp_gate=bool(passed) if plans else None)
 
 def record(db,sid,metrics,now):
+    if fault_only(db):return
     info=gate(db,sid,metrics,now)
     addresses=list(metrics.get('public_ips') or [])
     source='interface' if addresses else 'unknown'
@@ -64,7 +70,7 @@ def history(db,sid,args,now):
         d=dict(row);d['valid']=bool(d['valid'])
         for key in ('addresses','ports','context'):d[key]=json.loads(d[key])
         points.append(d)
-    return dict(points=points,has_more=more,next_before_id=points[-1]['id'] if more else None,
+    return dict(points=points,has_more=more,next_before_id=points[-1]['id'] if more else None,fault_only=fault_only(db),
                 now=now,retention_s=RETENTION_S,from_time=start,until=end,
                 attribution='VPS 整机 TCP 总数，关联上报时观察到的 IP；不是单个 IP 独立连接数。IP 变化与 TCP 采样时间可能存在偏差。',
                 recording_started_at=db.execute('SELECT MIN(received_at) FROM tcp_samples WHERE server_id=?',(sid,)).fetchone()[0])

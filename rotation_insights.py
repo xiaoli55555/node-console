@@ -52,12 +52,16 @@ def initialize(connect):
 def digest(token):return hashlib.sha256(token.encode()).hexdigest()
 
 def record_switch(db,rid,binding,old_ip,new_ip,submitted,readback,ttl,proxied=False):
+    from tcp_history import fault_only
+    if fault_only(db):return
     host=binding['domain'] if binding['rr']=='@' else binding['rr']+'.'+binding['domain']
     db.execute('INSERT INTO rotation_dns_trials(rotation_id,hostname,line,old_ip,new_ip,submitted,readback,ttl,observable,expires) VALUES(?,?,?,?,?,?,?,?,?,?)',
                (rid,host,binding['line'],old_ip,new_ip,submitted,readback,ttl,int(not proxied),readback+max(1800,ttl*2+120)))
     db.execute('DELETE FROM rotation_dns_trials WHERE submitted<?',(readback-90*86400,))
 
 def record_progress(db,before,after,now):
+    from tcp_history import fault_only
+    if fault_only(db):return
     if not before or not after:return
     if after['action_attempts']>before['action_attempts'] and after['drain_server_id']:
         sid=after['drain_server_id'];old_ip=after['old_ip']
@@ -165,6 +169,8 @@ def report_snapshot(db,rid,now=None):
 def collect_reports(connect,now=None):
     now=int(time.time()) if now is None else now
     with connect() as db:
+        from tcp_history import fault_only
+        if fault_only(db):return
         ids=[r[0] for r in db.execute('SELECT id FROM vps_rotations')]
         db.execute('DELETE FROM rotation_report_samples WHERE created<?',(now-7*86400,))
         for rid in ids:

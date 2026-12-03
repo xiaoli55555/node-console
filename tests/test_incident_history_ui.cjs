@@ -11,6 +11,11 @@ test('serving fault badge preserves first vs confirmed roles and censored lifesp
 test('legacy unknown is never retroactively classified as serving',()=>{
  const c=setup(),html=c.incidentEvidenceMarkup({...event,evidence:{}});assert.match(html,/历史承载状态未知/);assert.match(html,/存活周期：未知/);assert.doesNotMatch(html,/class="incident-badge incident-serving"/);
 });
+test('fault evidence displays frozen host TCP and labels stale/mismatched samples',()=>{
+ const c=setup(),html=c.incidentEvidenceMarkup({evidence:{first:{tcp:{valid:true,count:42,sampled_at:2000,target_ip_matches:false}},confirmed:{tcp:{valid:false,count:null,reported_count:7,reason:'TCP 采样过期'}}}});
+ assert.match(html,/首次不通时整机 TCP：42/);assert.match(html,/当时上报 IP 与故障 IP 不一致/);assert.match(html,/确认故障时整机 TCP：未知/);assert.match(html,/最近报告 7，非故障时有效值/);
+ assert.match(c.incidentEvidenceMarkup({evidence:{}}),/旧记录没有 TCP 快照/);
+});
 test('per-VPS filter and older pagination issue only scoped read requests',async()=>{
  const c=setup(),calls=[],elements={modal:{open:false},incidentHistoryContent:{},incidentServerFilter:{value:'4'},incidentCarrierFilter:{checked:true},refreshIncidentHistory:{},incidentLoadMore:{},incidentHistoryRows:{},incidentHistoryError:{}};
  c.$=id=>elements[id];c.navigate=async p=>{c.page=p;};c.notice=()=>{};

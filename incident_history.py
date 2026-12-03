@@ -48,7 +48,19 @@ def snapshot(db,sid,ip,now):
                 contexts.append({'binding_id':b['id'],'rotation_id':plan,'domain':b['domain'],'rr':b['rr'],'line':b['line'],'ip':b['expected_ip'],'role':role,'pending':pending,
                                  'carrier_observed_since':period['started'] if period else None,'carrier_age_s':max(0,now-period['started']) if period else None,'carrier_start_censored':bool(period['censored']) if period else True})
     state='serving' if any(not x['pending'] for x in contexts) else ('unknown' if uncertain or not known else 'standby')
-    return {'captured_at':now,'ip_observed_since':start,'ip_start_censored':not boundary if start is not None else True,
+    server=db.execute('SELECT metrics,seen FROM servers WHERE id=?',(sid,)).fetchone()
+    metrics=_json(server['metrics'],{}) if server else {}
+    if not isinstance(metrics,dict):metrics={}
+    count=metrics.get('tcp');sampled=metrics.get('connections_sampled')
+    fresh=bool(server and type(server['seen'])is int and 0<=now-server['seen']<=45 and type(sampled)is int and 0<=now-sampled<=45 and type(count)is int and count>=0)
+    observed=metrics.get('public_ips') or []
+    if not observed and type(metrics.get('egress_checked'))is int and 0<=now-metrics['egress_checked']<=90:observed=metrics.get('egress_ips') or []
+    tcp={'count':count if fresh else None,'reported_count':count if type(count)is int and count>=0 else None,
+         'valid':fresh,'sampled_at':sampled if type(sampled)is int else None,'captured_at':now,
+         'observed_ips':observed,'target_ip_matches':ip in observed,
+         'reason':'' if fresh else 'TCP 采样或心跳缺失、无效或超过 45 秒',
+         'scope':'VPS 整机连接数，不是单个 IP 独立连接数'}
+    return {'captured_at':now,'tcp':tcp,'ip_observed_since':start,'ip_start_censored':not boundary if start is not None else True,
             'ip_age_s':max(0,now-start) if start is not None else None,'carrier_state':state,'bindings':contexts}
 
 

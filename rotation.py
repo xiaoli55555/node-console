@@ -505,6 +505,8 @@ def _client_rotation(app,connect,cipher,auth,body,error,audit):
 
 
 def _event(db,rid,sid,message,now,kind='state_observed',trigger=None,transition=None):
+    from tcp_history import fault_only
+    if fault_only(db):return
     cursor=db.execute('INSERT INTO vps_rotation_events(rotation_id,server_id,message,created) VALUES(?,?,?,?)',(rid,sid,message,now))
     rotation_audit.capture(db,cursor.lastrowid,rid,sid,now,kind,trigger,transition)
     db.execute('DELETE FROM rotation_audit WHERE event_id IN (SELECT id FROM vps_rotation_events WHERE created<?)',(now-90*86400,))
