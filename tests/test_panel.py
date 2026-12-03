@@ -18,6 +18,18 @@ class PanelTest(unittest.TestCase):
             self.assertEqual(client.post('/api/login',json={'username':name,'password':'correct-password-123'}).status_code,200)
             self.tokens[name]=client.get('/api/me').json['csrf']
     def post(self,path,data=None):return self.admin.post(path,json=data or {},headers={'X-CSRF-Token':self.tokens['admin']})
+    def test_admin_can_delete_offline_server_without_agent_contact(self):
+        result=self.post('/api/servers',{'name':'offline VPS'}).json
+        sid=result['id'];agent_headers={'Authorization':'Bearer '+result['token']}
+        self.assertEqual(self.admin.post('/api/agent/report',json={'tcp':2},headers=agent_headers).status_code,200)
+        with server.connect() as db:
+            db.execute('UPDATE servers SET seen=? WHERE id=?',(int(time.time())-3600,sid))
+        self.assertFalse(self.admin.get('/api/servers').json[0]['online'])
+        headers={'X-CSRF-Token':self.tokens['admin']}
+        self.assertEqual(self.admin.delete(f'/api/servers/{sid}',headers=headers).status_code,200)
+        self.assertEqual(self.admin.get('/api/servers').json,[])
+        self.assertNotEqual(self.admin.post('/api/agent/report',json={'tcp':2},headers=agent_headers).status_code,200)
+
     def test_simulated_boce_moonvm_agent_alidns_full_flow(self):
         from unittest.mock import patch, MagicMock
         from urllib.parse import urlsplit, parse_qs
