@@ -614,7 +614,8 @@ def _request_new_ip_probe(db,sid,ip,port,now,urgent=False):
 def _preferred_rotation_ip(db,sid,ip):
     # Registered HKT DHCP machines must never be published with a nonpreferred IP.
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hkt_dhcp_apis'").fetchone():
-        if db.execute('SELECT 1 FROM hkt_dhcp_apis WHERE server_id=?',(sid,)).fetchone() and not ip.startswith('42.'):
+        from hkt_dhcp import requires_42
+        if requires_42(db,sid) and not ip.startswith('42.'):
             raise IntegrationError('HKT 优选 IP 策略：仅允许 42 开头的 IPv4 进入轮换；当前 '+ip)
 
 

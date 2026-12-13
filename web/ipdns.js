@@ -318,7 +318,7 @@ function bindAdminRotationDNSPicker(data,form,refreshBindings){
 }
 
 function hktDHCPForm(servers,selected,options={}){
- modal(`<section class="hkt-dhcp-panel"><h2>HKT DHCP 换 IP API</h2><p>仅适用于已在本机授权的 DHCP IPv4 网卡。首次执行会收敛重复 dhclient 进程；持续尝试，直到获取稳定且与原 IP 不同的 42 开头 IPv4；无次数上限。不修改 MAC、不主动释放 IPv6。执行错误仍会保留网络并报告失败。</p><p>先在 HKT 机器更新 agent，再执行本机授权：</p><pre id="hktEnableCommand"></pre><form id="hktDHCPForm"><label>HKT VPS<select name="server_id" required>${servers.map(x=>`<option value="${x.id}" ${Number(selected)===x.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select></label><label>API 自定义名称（可选）<input name="api_name" maxlength="80" placeholder="例如 HKT2 · DHCP 换 IP；留空保留原名"></label><button class="primary">生成 / 重置 API（不换 IP）</button><p id="hktDHCPMessage" role="status"></p><button type="button" id="hktDHCPTest">执行一次换 IP 测试</button><p>测试会实际调用现有 HKT 动作，不生成或重置密钥。非 42 开头且已移出所选 DNS 的机器可跳过排空等待继续选 IP；最新 TCP 阈值、故障转移和并发动作保护仍生效。任务完成后，以旧新 IPv4 不同且与 agent 最新上报一致为成功依据。</p><button type="button" id="hktDHCPStatus">刷新任务状态</button></form><pre id="hktDHCPResult"></pre><h3>下发任务记录</h3><p>按北京时间查看各环节。旧任务没有记录的阶段不会补造；状态未知不代表失败。</p><button type="button" id="hktTasksRefresh">刷新任务记录</button><select id="hktTaskSelect" aria-label="选择历史任务"></select><button type="button" id="hktTasksOlder" hidden>更早任务</button><div id="hktTaskTimeline" role="status"></div><pre id="hktDHCPAPI" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre></section>`);
+ modal(`<section class="hkt-dhcp-panel"><h2>HKT DHCP 换 IP API</h2><p>仅适用于已在本机授权的 DHCP IPv4 网卡。首次执行会收敛重复 dhclient 进程；持续尝试直到获得稳定且与原 IP 不同的公网 IPv4。不修改 MAC、不主动释放 IPv6。执行错误仍会保留网络并报告失败。</p><p>先在 HKT 机器更新 agent，再执行本机授权：</p><pre id="hktEnableCommand"></pre><form id="hktDHCPForm"><label>HKT VPS<select name="server_id" required>${servers.map(x=>`<option value="${x.id}" ${Number(selected)===x.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select></label><label><input type="checkbox" name="require_42"> 必须获取 42 开头的 IPv4</label><p>勾选后持续尝试直到获得 42.* 新地址，无次数上限。不勾选时，自动检测仅在确认被墙后换 IP，不因网段更换。手动测试和定时轮换仍按原设置执行。取消限制前请更新 agent。</p><button type="button" id="saveHktPolicy">保存策略（保留密钥）</button><label>API 自定义名称（可选）<input name="api_name" maxlength="80" placeholder="例如 HKT2 · DHCP 换 IP；留空保留原名"></label><button class="primary">生成 / 重置 API（不换 IP）</button><p id="hktDHCPMessage" role="status"></p><button type="button" id="hktDHCPTest">执行一次换 IP 测试</button><p>测试会实际调用现有 HKT 动作，不生成或重置密钥。启用 42 限制后，非 42 开头且已移出所选 DNS 的机器可跳过排空等待继续选 IP；最新 TCP 阈值、故障转移和并发动作保护仍生效。任务完成后，以旧新 IPv4 不同且与 agent 最新上报一致为成功依据。</p><button type="button" id="hktDHCPStatus">刷新任务状态</button></form><pre id="hktDHCPResult"></pre><h3>下发任务记录</h3><p>按北京时间查看各环节。旧任务没有记录的阶段不会补造；状态未知不代表失败。</p><button type="button" id="hktTasksRefresh">刷新任务记录</button><select id="hktTaskSelect" aria-label="选择历史任务"></select><button type="button" id="hktTasksOlder" hidden>更早任务</button><div id="hktTaskTimeline" role="status"></div><pre id="hktDHCPAPI" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre></section>`);
  $('hktEnableCommand').textContent=`curl -fsS --proto '=https' ${location.origin}/agent-update.sh -o /tmp/hksdan-agent-update.sh
 bash /tmp/hksdan-agent-update.sh
 curl -fsS --proto '=https' ${location.origin}/agent-enable-hkt.sh -o /tmp/hksdan-enable-hkt.sh
@@ -330,14 +330,42 @@ bash /tmp/hksdan-enable-hkt.sh ens18`;
  async function showTask(){const sid=Number($('hktDHCPForm').server_id.value),cid=Number($('hktTaskSelect').value),v=++taskVersion;if(!cid){$('hktTaskTimeline').textContent='尚无任务记录';return;}$('hktTaskTimeline').textContent='正在读取全过程…';try{let after=0,all=[],complete=false;for(;;){const r=await api(`admin/servers/${sid}/hkt-dhcp/tasks/${cid}?after=${after}`);if(v!==taskVersion||!$('hktTaskTimeline'))return;if(!after)complete=r.history_complete;all.push(...r.events);if(!r.has_more)break;if(r.next_after<=after)throw new Error('任务事件游标未推进');after=r.next_after;}$('hktTaskTimeline').innerHTML=(complete?'':'<p>该任务创建于记录功能上线前，早期环节缺失。</p>')+(all.length?'<ol>'+all.map(e=>`<li><strong>${esc(timeText(e.created))} · ${esc(labels[e.stage]||e.stage)}</strong><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(detailText(e.detail))}</pre></li>`).join('')+'</ol>':'<p>没有阶段记录，不能据此判断任务未执行。</p>');}catch(e){if(v===taskVersion&&$('hktTaskTimeline'))$('hktTaskTimeline').textContent=e.message;}}
  async function loadTasks(older=false){const sid=Number($('hktDHCPForm').server_id.value),v=++taskVersion;try{const r=await api(`admin/servers/${sid}/hkt-dhcp/tasks${older&&taskBefore?'?before='+taskBefore:''}`);if(v!==taskVersion||!$('hktTaskSelect'))return;const sel=$('hktTaskSelect'),prior=sel.value;if(!older)sel.innerHTML='';sel.insertAdjacentHTML('beforeend',r.tasks.map(j=>`<option value="${j.id}">#${j.id} · ${esc(labels[j.status]||j.status)} · ${esc(timeText(j.created))}</option>`).join(''));if([...sel.options].some(o=>o.value===prior))sel.value=prior;taskBefore=r.next_before;$('hktTasksOlder').hidden=!r.has_more;await showTask();}catch(e){if(v===taskVersion&&$('hktTaskTimeline'))$('hktTaskTimeline').textContent=e.message;}}
  $('hktTasksRefresh').onclick=()=>loadTasks();$('hktTasksOlder').onclick=()=>loadTasks(true);$('hktTaskSelect').onchange=showTask;$('hktDHCPForm').server_id.addEventListener('change',()=>{taskBefore=null;$('hktTaskSelect').innerHTML='';loadTasks();if(options.readStatus)$('hktDHCPStatus').onclick();});loadTasks();
- const form=$('hktDHCPForm');$('hktDHCPStatus').onclick=async()=>{
+ const form=$('hktDHCPForm');
+ const box=form.require_42, save=$('saveHktPolicy'), generate=form.querySelector('button.primary'), test=$('hktDHCPTest'), msg=$('hktDHCPMessage');
+ let version=0, saved=false;
+ async function readPolicy(){
+   const v=++version,sid=Number(form.server_id.value);
+   box.disabled=save.disabled=generate.disabled=test.disabled=true;
+   box.checked=false;msg.textContent='';$('hktDHCPAPI').textContent='';
+   try{
+     const r=await api(`admin/servers/${sid}/hkt-dhcp/status`);
+     if(v!==version)return;
+     if(typeof r.require_42!=='boolean')throw Error('请更新面板服务');
+     saved=box.checked=r.require_42;
+     box.disabled=generate.disabled=false;
+     save.disabled=test.disabled=!r.configured;
+   }catch(e){if(v===version)msg.textContent=e.message;}
+ }
+ form.server_id.addEventListener('change',readPolicy);
+ box.onchange=()=>{test.disabled=save.disabled||box.checked!==saved;msg.textContent=box.checked===saved?'':'修改尚未保存';};
+ save.onclick=async()=>{
+   const sid=Number(form.server_id.value);
+   form.server_id.disabled=box.disabled=save.disabled=generate.disabled=test.disabled=true;
+   try{
+     await api(`admin/servers/${sid}/hkt-dhcp/policy`,'POST',{require_42:box.checked});
+     saved=box.checked;msg.textContent='策略已保存，API 密钥未变。';
+   }catch(e){msg.textContent=e.message;}
+   finally{form.server_id.disabled=box.disabled=save.disabled=generate.disabled=false;test.disabled=box.checked!==saved;}
+ };
+ readPolicy();
+ $('hktDHCPStatus').onclick=async()=>{
   const sid=Number(form.server_id.value),output=$('hktDHCPResult');output.textContent='正在读取任务状态…';
   try{const r=await api(`admin/servers/${sid}/hkt-dhcp/status`);if($('hktDHCPForm')!==form||Number(form.server_id.value)!==sid)return;output.textContent=(r.job?'':'尚无 DHCP 换 IP 任务\n')+JSON.stringify(r,null,2);}
   catch(err){if($('hktDHCPForm')===form&&Number(form.server_id.value)===sid){output.textContent='读取失败：'+err.message;$('hktDHCPMessage').textContent=err.message;}}
- }; $('hktDHCPTest').onclick=async()=>{if(!confirm('确认在所选 HKT 上执行一次 DHCP 换 IP 测试？可能短暂中断网络；将持续尝试直到获得合格的 42 开头新 IP。不会重置 API 密钥或取消保护配置。'))return;const button=$('hktDHCPTest');button.disabled=true;try{const r=await api(`admin/servers/${Number(form.server_id.value)}/hkt-dhcp/test`,'POST',{confirm:true});$('hktDHCPMessage').textContent=r.message;await $('hktDHCPStatus').onclick();}catch(err){$('hktDHCPMessage').textContent=err.message;}finally{button.disabled=false;}};form.onsubmit=async e=>{e.preventDefault();e.submitter.disabled=true;try{const sid=Number(form.server_id.value),r=await api(`admin/servers/${sid}/hkt-dhcp/api`,'POST',form.api_name?.value.trim()?{name:form.api_name.value.trim()}:{});$('hktDHCPMessage').textContent=r.message+' 在检测点配置中为这台 VPS 选择此换 IP API。';$('hktDHCPAPI').textContent=`POST ${location.origin}${r.path}
+ }; $('hktDHCPTest').onclick=async()=>{if(!confirm('确认在所选 HKT 上执行一次 DHCP 换 IP 测试？可能短暂中断网络；将使用已保存的网段策略。不会重置 API 密钥或取消保护配置。'))return;const button=$('hktDHCPTest');button.disabled=true;try{const r=await api(`admin/servers/${Number(form.server_id.value)}/hkt-dhcp/test`,'POST',{confirm:true});$('hktDHCPMessage').textContent=r.message;await $('hktDHCPStatus').onclick();}catch(err){$('hktDHCPMessage').textContent=err.message;}finally{button.disabled=false;}};form.onsubmit=async e=>{e.preventDefault();if(generate.disabled)return;form.server_id.disabled=box.disabled=generate.disabled=true;const wasDisabled=save.disabled;save.disabled=true;try{const sid=Number(form.server_id.value),r=await api(`admin/servers/${sid}/hkt-dhcp/api`,'POST',{require_42:form.require_42.checked,...(form.api_name?.value.trim()?{name:form.api_name.value.trim()}:{})});saved=box.checked;save.disabled=test.disabled=false;$('hktDHCPMessage').textContent=r.message+' 在检测点配置中为这台 VPS 选择此换 IP API。';$('hktDHCPAPI').textContent=`POST ${location.origin}${r.path}
 Authorization: Bearer ${r.token}
 
-API 连接编号：${r.connection_id}。令牌仅本次显示；轮换机器通常禁止通过外部 API 绕过排空；仅当前 IP 非 42 开头且所选 DNS 已移出时，允许跳过排空等待继续选 IP，仍须满足最新 TCP 低于阈值及并发保护。`;}catch(err){$('hktDHCPMessage').textContent=err.message;}finally{e.submitter.disabled=false;}};
+API 连接编号：${r.connection_id}。令牌仅本次显示；轮换机器通常禁止通过外部 API 绕过排空；仅启用 42 限制且当前 IP 非 42 开头且所选 DNS 已移出时，允许跳过排空等待继续选 IP，仍须满足最新 TCP 低于阈值及并发保护。`;}catch(err){save.disabled=wasDisabled;msg.textContent=err.message;}finally{form.server_id.disabled=box.disabled=generate.disabled=false;}};
  if(options.readStatus){$('hktDHCPResult').textContent='正在读取任务状态…';$('hktDHCPStatus').onclick();}
 }
 
