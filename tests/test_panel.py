@@ -18,6 +18,22 @@ class PanelTest(unittest.TestCase):
             self.assertEqual(client.post('/api/login',json={'username':name,'password':'correct-password-123'}).status_code,200)
             self.tokens[name]=client.get('/api/me').json['csrf']
     def post(self,path,data=None):return self.admin.post(path,json=data or {},headers={'X-CSRF-Token':self.tokens['admin']})
+    def test_agent_large_port_report_is_accepted_with_bounded_request_size(self):
+        result=self.post('/api/servers',{'name':'many ports'}).json
+        headers={'Authorization':'Bearer '+result['token']}
+        payload={'tcp':4000,'tcp_by_port':{str(port):1 for port in range(1,4001)}}
+        encoded=json.dumps(payload).encode()
+        self.assertGreater(len(encoded),32768);self.assertLess(len(encoded),262144)
+        response=self.admin.post('/api/agent/report',data=encoded,content_type='application/json',headers=headers)
+        self.assertEqual(response.status_code,200,response.json)
+        with server.connect() as db:
+            metrics=json.loads(db.execute('SELECT metrics FROM servers WHERE id=?',(result['id'],)).fetchone()[0])
+        self.assertEqual(metrics['tcp_by_port'],payload['tcp_by_port'])
+        oversized=json.dumps({'tcp_by_port':{str(port):1 for port in range(1,40001)}}).encode()
+        self.assertGreater(len(oversized),262144)
+        response=self.admin.post('/api/agent/report',data=oversized,content_type='application/json',headers=headers)
+        self.assertEqual(response.status_code,413)
+
     def test_admin_can_delete_offline_server_without_agent_contact(self):
         result=self.post('/api/servers',{'name':'offline VPS'}).json
         sid=result['id'];agent_headers={'Authorization':'Bearer '+result['token']}

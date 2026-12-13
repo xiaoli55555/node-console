@@ -17,7 +17,7 @@ SHANGHAI = ZoneInfo('Asia/Shanghai')
 DB = DATA / 'panel.db'
 SECURE = os.environ.get('COOKIE_SECURE', '1') == '1'
 app = Flask(__name__, static_folder=None)
-app.config['MAX_CONTENT_LENGTH'] = 32768
+app.config['MAX_CONTENT_LENGTH'] = 262144
 
 class ClosingConnection(sqlite3.Connection):
     """Keep SQLite transaction semantics, then release the connection on exit."""
