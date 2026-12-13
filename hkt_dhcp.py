@@ -9,10 +9,17 @@ from ip_dns import IntegrationError, ChangeIPBlocked
 _connect=None
 _cipher=None
 
+def requires_42(db,sid):
+    row=db.execute('SELECT c.config FROM hkt_dhcp_apis a JOIN ip_connections c ON c.id=a.connection_id WHERE a.server_id=?',(sid,)).fetchone()
+    return bool(row and json.loads(row[0]).get('require_42',True))
+
+def policy_busy(db,sid):
+    return db.execute("SELECT 1 FROM commands WHERE server_id=? AND action='hkt_dhcp' AND status IN ('queued','issued','accepted','unconfirmed')",(sid,)).fetchone()
+
 def nonpreferred_ip(db,server_id):
     from ip_dns import candidate_ip,public_v4
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hkt_dhcp_apis'").fetchone():return False
-    if not db.execute('SELECT 1 FROM hkt_dhcp_apis WHERE server_id=?',(server_id,)).fetchone():return False
+    if not requires_42(db,server_id):return False
     try:return not public_v4(candidate_ip(db,{'server_id':server_id,'source_id':None},_cipher)).startswith('42.')
     except IntegrationError:return False
 
@@ -89,6 +96,7 @@ def queue(server_id,connection_id=None,managed=False):
         node=db.execute('SELECT * FROM servers WHERE id=?',(server_id,)).fetchone()
         metrics=json.loads(node['metrics'] or '{}') if node else {}
         if not node or not node['seen'] or now-node['seen']>45 or 'hkt_dhcp' not in metrics.get('capabilities',[]):raise IntegrationError('HKT agent 离线或未在本机启用 DHCP 换 IP')
+        if not requires_42(db,server_id) and 'hkt_prefix_option' not in metrics.get('capabilities',[]):raise IntegrationError('请先更新 HKT agent 以支持取消 42 限制')
         # API keys must not bypass the rotation's drain/current-server guards.
         r=db.execute('SELECT * FROM vps_rotations WHERE primary_server_id=? OR other_server_id=?',(server_id,server_id)).fetchone()
         selecting=bool(r and nonpreferred_ip(db,server_id))
@@ -198,7 +206,10 @@ def register(app,connect,cipher,auth,body,error,audit):
             # credential remains admin-owned and pinned to this server.
             if 'hkt_dhcp' not in json.loads(node['metrics'] or '{}').get('capabilities',[]):return error('请先更新 agent，并在 HKT 本机启用 ens18 DHCP 动作',409)
             old=db.execute('SELECT connection_id FROM hkt_dhcp_apis WHERE server_id=?',(sid,)).fetchone()
-            config=json.dumps({'provider':'agent_dhcp','server_id':sid})
+            flag=body().get('require_42',requires_42(db,sid))
+            if type(flag) is not bool:return error('请选择是否限制 42 网段')
+            if old and flag!=requires_42(db,sid) and policy_busy(db,sid):return error('请等待当前 DHCP 任务结束',409)
+            config=json.dumps({'provider':'agent_dhcp','server_id':sid,'require_42':flag})
             if old:
                 cid=old['connection_id'];db.execute('UPDATE ip_connections SET config=?,secret=? WHERE id=?',(config,cipher.encrypt(token.encode()).decode(),cid))
                 if name is not None:db.execute('UPDATE ip_connections SET name=? WHERE id=?',(name.strip(),cid))
@@ -207,6 +218,22 @@ def register(app,connect,cipher,auth,body,error,audit):
             db.execute('INSERT OR REPLACE INTO hkt_dhcp_apis VALUES(?,?,?,?)',(sid,cid,hashlib.sha256(token.encode()).hexdigest(),floor))
             audit(db,'生成 HKT DHCP 专属 API VPS #'+str(sid))
         return jsonify(ok=True,connection_id=cid,path=f'/api/hkt-dhcp/{sid}',token=token,message='已保存为换 IP API；生成不会执行动作。重新生成会撤销旧令牌并解除失败锁定。')
+    @app.post('/api/admin/servers/<int:sid>/hkt-dhcp/policy')
+    @auth(admin=True)
+    def save_prefix_policy(sid):
+        flag=body().get('require_42')
+        if type(flag) is not bool:return error('请选择是否限制 42 网段')
+        with connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row=db.execute('SELECT c.id,c.config FROM hkt_dhcp_apis a JOIN ip_connections c ON c.id=a.connection_id WHERE a.server_id=?',(sid,)).fetchone()
+            if not row:return error('请先生成 API',404)
+            if policy_busy(db,sid):return error('请等待当前 DHCP 任务结束',409)
+            cfg=json.loads(row[1])
+            cfg['require_42']=flag
+            db.execute('UPDATE ip_connections SET config=? WHERE id=?',(json.dumps(cfg),row[0]))
+            audit(db,f'HKT VPS #{sid} 限制 42 网段：{flag}')
+        return jsonify(ok=True,require_42=flag)
+
     @app.post('/api/admin/servers/<int:sid>/hkt-dhcp/test')
     @auth(admin=True)
     def test_once(sid):
@@ -245,6 +272,8 @@ def register(app,connect,cipher,auth,body,error,audit):
     @auth(admin=True)
     def status(sid):
         with connect() as db:
+            flag=requires_42(db,sid)
+            configured=bool(db.execute('SELECT 1 FROM hkt_dhcp_apis WHERE server_id=?',(sid,)).fetchone())
             job=db.execute("SELECT id,status,created,updated FROM commands WHERE server_id=? AND action='hkt_dhcp' ORDER BY id DESC LIMIT 1",(sid,)).fetchone()
             result=db.execute('SELECT result FROM hkt_dhcp_results WHERE command_id=?',(job['id'],)).fetchone() if job else None
             outcome=json.loads(result['result']) if result else None
@@ -256,7 +285,7 @@ def register(app,connect,cipher,auth,body,error,audit):
                     old=public_v4(outcome.get('old_ip'));new=public_v4(outcome.get('new_ip'))
                     verified=old!=new and address==new
             except IntegrationError:pass
-        return jsonify(job=dict(job) if job else None,result=outcome,current_ip=address,verified_ip_change=verified)
+        return jsonify(require_42=flag,configured=configured,job=dict(job) if job else None,result=outcome,current_ip=address,verified_ip_change=verified)
     @app.post('/api/hkt-dhcp/<int:sid>')
     def trigger(sid):
         bearer=request.headers.get('Authorization','')

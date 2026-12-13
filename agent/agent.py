@@ -236,7 +236,7 @@ def dhcp_recover():
         except BlockingIOError:return
         dhcp_background(iface,cfg)
 
-def dhcp_task(cid):
+def dhcp_task(cid,require_42=True):
     cfg=dhcp_config();iface=cfg['interface'];DHCP_STATE.mkdir(mode=0o700,parents=True,exist_ok=True)
     with (DHCP_STATE/'dhcp.lock').open('a') as lock:
         try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -275,7 +275,7 @@ def dhcp_task(cid):
                     time.sleep(2)
                     if dhcp_address(iface):break
                 new=dhcp_address(iface);result['new_ip']=new
-                if new and new!=old and new.startswith('42.'):
+                if new and new!=old and (not require_42 or new.startswith('42.')):
                     if dhcp_stable(iface,new,cfg):
                         result['state']='changed';break
                 if not new:dhcp_background(iface,cfg)
@@ -289,11 +289,11 @@ def dhcp_task(cid):
             result['finished_at']=int(time.time());dhcp_write(result)
 
 
-def dispatch_dhcp(cid):
+def dispatch_dhcp(cid,require_42=True):
     dhcp_config()  # local opt-in is required even for a valid panel command
     # Independent systemd jobs survive agent restart or loss of its HTTPS link.
     subprocess.run(['systemd-run','--unit=hksdan-dhcp-recover-'+str(cid),'--on-active=300s','--collect','/usr/bin/python3',str(Path(__file__).resolve()),'--dhcp-recover'],check=True,timeout=10,capture_output=True)
-    subprocess.run(['systemd-run','--unit=hksdan-dhcp-'+str(cid),'--collect','/usr/bin/python3',str(Path(__file__).resolve()),'--dhcp-task',str(cid)],check=True,timeout=10,capture_output=True)
+    subprocess.run(['systemd-run','--unit=hksdan-dhcp-'+str(cid),'--collect','/usr/bin/python3',str(Path(__file__).resolve()),'--dhcp-task',str(cid)]+([] if require_42 else ['--any-ipv4']),check=True,timeout=10,capture_output=True)
 
 def dhcp_task_status(cid):
     """Never declare idle just because a heartbeat/result is missing."""
@@ -319,13 +319,13 @@ def dhcp_task_status(cid):
 
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--once',action='store_true');p.add_argument('--config',default='/etc/hk-sdan-agent/config.json');p.add_argument('--dhcp-task',type=int);p.add_argument('--dhcp-recover',action='store_true');p.add_argument('--dhcp-detect');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--once',action='store_true');p.add_argument('--config',default='/etc/hk-sdan-agent/config.json');p.add_argument('--any-ipv4',action='store_true');p.add_argument('--dhcp-task',type=int);p.add_argument('--dhcp-recover',action='store_true');p.add_argument('--dhcp-detect');a=p.parse_args()
     if a.dhcp_detect:
         print(dhcp_manager(a.dhcp_detect));return
     if a.dhcp_recover:dhcp_recover();return
     if a.dhcp_task is not None:
         if a.dhcp_task<1:raise SystemExit('无效任务')
-        dhcp_task(a.dhcp_task);return
+        dhcp_task(a.dhcp_task,not a.any_ipv4);return
     config=json.loads(Path(a.config).read_text());url=config['url'].rstrip('/')
     if not url.startswith('https://'):raise SystemExit('只支持 HTTPS 面板地址')
     task_query=None
@@ -337,7 +337,7 @@ def main():
             metrics,previous=collect(previous,connections)
             metrics.update(egress.snapshot())
             try:
-                dhcp_config();metrics['capabilities'].extend(['hkt_dhcp','hkt_task_status'])
+                dhcp_config();metrics['capabilities'].extend(['hkt_dhcp','hkt_task_status','hkt_prefix_option'])
                 if task_query is not None:
                     try:metrics['dhcp_task_status']=dhcp_task_status(task_query)
                     except Exception:metrics['dhcp_task_status']={'id':task_query,'state':'unknown'}
@@ -363,7 +363,7 @@ def main():
                 # Only act after the server accepts this one-time acknowledgement.
                 with opener.open(ack,timeout=15) as response:response.read(1024)
                 try:
-                    if command['action']=='hkt_dhcp':dispatch_dhcp(command['id'])
+                    if command['action']=='hkt_dhcp':dispatch_dhcp(command['id'],command.get('require_42') is not False)
                     else:subprocess.run(['/usr/bin/systemctl','reboot','--no-block'],check=True,timeout=15,capture_output=True)
                     print('动作请求已交给系统管理器',flush=True)
                 except (OSError,subprocess.SubprocessError):

@@ -662,7 +662,7 @@ def report():
             if stamp is not None:
                 if type(stamp) is not int or not 0<=stamp<=int(time.time())+60:return error('采集时间格式无效')
                 clean[stamp_key]=stamp
-        clean['capabilities']=[x for x in ('reboot','hkt_dhcp','hkt_task_status') if isinstance(d.get('capabilities'),list) and x in d['capabilities']]
+        clean['capabilities']=[x for x in ('reboot','hkt_dhcp','hkt_task_status','hkt_prefix_option') if isinstance(d.get('capabilities'),list) and x in d['capabilities']]
         clean['udp_method']='socket' if d.get('udp_method')=='socket' else 'conntrack'
         clean['network_method']='TCP ESTABLISHED sockets; UDP '+clean['udp_method']
         db.execute('BEGIN IMMEDIATE')
@@ -713,7 +713,11 @@ def report():
                 # Recheck the just-reported count at delivery, not only at queue time.
                 import rotation
                 blocked=rotation.ip_change_connection_guard(db,row['id'],now,CIPHER)
-                if blocked:
+                from hkt_dhcp import requires_42
+                strict=job['action']=='hkt_dhcp' and requires_42(db,row['id'])
+                if job['action']=='hkt_dhcp' and not strict and 'hkt_prefix_option' not in clean['capabilities']:
+                    db.execute("UPDATE commands SET status='failed',updated=? WHERE id=?",(now,job['id']))
+                elif blocked:
                     if job['action']=='hkt_dhcp':
                         from hkt_dhcp import task_event
                         task_event(db,row['id'],job['id'],'delivery_guard_wait',{},now)
@@ -721,6 +725,7 @@ def report():
                 elif job['role']=='admin' or current['owner_id']==job['user_id']:
                     db.execute("UPDATE commands SET status='issued',updated=? WHERE id=?",(now,job['id']))
                     command={'id':job['id'],'action':job['action']}
+                    if job['action']=='hkt_dhcp':command['require_42']=strict
                 else:db.execute("UPDATE commands SET status='cancelled',updated=? WHERE id=?",(now,job['id']))
         task_query=None
         if 'hkt_task_status' in clean['capabilities']:
